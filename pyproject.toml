@@ -23,14 +23,11 @@ dependencies = [
 Repository = "https://github.com/AnswerDotAI/jupyasyncclient"
 Documentation = "https://AnswerDotAI.github.io/jupyasyncclient/"
 
-[project.entry-points.nbdev]
-jupyasyncclient = "jupyasyncclient._modidx:d"
 
+[project.entry-points.fastship]
+jupyasyncclient = "jupyasyncclient._modidx:d"
 [project.scripts]
 jac-ssh = "jupyasyncclient.ssh:main"
-
-[tool.nbdev]
-to_meta = ["export"]
 
 [project.optional-dependencies]
 dev = [
@@ -57,3 +54,13 @@ timeout_method = "thread"
 
 [tool.setuptools.dynamic]
 version = {attr = "jupyasyncclient.__version__"}
+
+[tool.fastship]
+to-meta = ["export"]
+math = "dollars"
+title = "jupyasyncclient"
+site-url = "https://AnswerDotAI.github.io/jupyasyncclient"
+description = "Async kernel client for Jupyter kernel servers over HTTP and websockets"
+open-graph = true
+twitter-card = true
+toc = true
