@@ -2,6 +2,14 @@
 
 <!-- do not remove -->
 
+## 0.2.33
+
+### New Features
+
+- Add Unix domain socket support across kernel, terminal, HTTP, and SSH clients ([#46](https://github.com/AnswerDotAI/jupyasyncclient/pull/46)), thanks to [@jph00](https://github.com/jph00)
+- Use star re-exports in __init__.py, export DeadKernelError, and migrate to fastship ([#44](https://github.com/AnswerDotAI/jupyasyncclient/pull/44)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.32
 
 ### New Features
