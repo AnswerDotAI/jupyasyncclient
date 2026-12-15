@@ -42,16 +42,15 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from fastcore.basics import AttrDict
 from fastcore.script import call_parse
 from fastcore.utils import atomic_save
+from fastcore.net import norm_uds_url, split_uds_url
 from fastcore.xdg import xdg_config_home
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
-from websockets.sync.client import connect as ws_connect
-from .core import _join_url
+from websockets.sync.client import connect as ws_connect, unix_connect as ws_unix_connect
+from .core import _join_url, _ws_scheme
 
 # %% #aecf6f9e
 COLAB_PUBKEY_HEADER = 'X-Colab-Ssh-Pubkey'
 SSH_KEY_NAMES = ('id_ed25519', 'id_ecdsa')
-
-def _ws_scheme(scheme:str)->str: return {'http': 'ws', 'https': 'wss'}.get(scheme, scheme)
 
 def colab_ws_url(
     url:str, # Colab runtime base URL (e.g. `https://<host>`)
@@ -68,7 +67,7 @@ def solveit_ws_url(
     url:str, # Solveit instance URL (bare origin, `/rusty`, or full `/rusty/api/ssh`)
 )->str:
     "Normalize a Solveit instance URL to its `/rusty/api/ssh` WebSocket endpoint."
-    u = urlsplit(url)
+    u = urlsplit(norm_uds_url(url))
     p = u.path.rstrip('/')
     if not p.endswith('/api/ssh'): p = f'{p}/api/ssh' if p.endswith('/rusty') else f'{p}/rusty/api/ssh'
     return urlunsplit((_ws_scheme(u.scheme), u.netloc, p, u.query, ''))
@@ -79,6 +78,7 @@ def gateway_ws_url(
     token:str=None, # Optional gateway `?token=` query parameter
 )->str:
     "Normalize a Rustygate or generic gateway URL to an SSH WebSocket endpoint."
+    url = norm_uds_url(url)
     u = urlsplit(url)
     if u.path.rstrip('/').endswith('/ssh'):
         params = [p for p in (u.query, urlencode({'token': token}) if token else '') if p]
@@ -342,7 +342,9 @@ def proxy_ssh(
         print(f'[jac-ssh] {e}', file=sys.stderr)
         return 2
     try:
-        with ws_connect(ws_url, additional_headers=hdrs, compression=None, max_size=None, ping_interval=20) as ws:
+        ws_url, uds = split_uds_url(ws_url)
+        kw = dict(additional_headers=hdrs, compression=None, max_size=None, ping_interval=20)
+        with (ws_unix_connect(uds, ws_url, **kw) if uds else ws_connect(ws_url, **kw)) as ws:
             return bridge_ws(ws, stdin_fd=stdin_fd, stdout=stdout)
     except InvalidStatus as e:
         print(f'[jac-ssh] {_explain_handshake_error(e.response.status_code, e.response.body or b"")}', file=sys.stderr)

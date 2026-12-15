@@ -12,10 +12,10 @@ authors = [{name = "Jeremy Howard"}]
 dynamic = ["version"]
 dependencies = [
   "jupywire>=0.1.15",
-  "fasttransport>=0.0.2",
-  "fastcore>=2.1.17",
-  "websockets>=13",
-  "fastspec>=0.2.7",
+  "fasttransport>=0.0.5",
+  "fastcore>=2.3.21",
+  "websockets>=14",
+  "fastspec>=0.2.15",
   "comm",
 ]
 

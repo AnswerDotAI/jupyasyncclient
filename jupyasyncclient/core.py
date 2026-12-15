@@ -20,7 +20,7 @@ from jupywire.route import RouterOps, DeadKernelError
 from fastcore.basics import patch
 from fastcore.xtras import dict2obj
 from pathlib import Path
-from fastcore.net import urlread
+from fastcore.net import urlread, norm_uds_url, split_uds_url
 
 _all_ = ['DeadKernelError']
 
@@ -28,13 +28,19 @@ _all_ = ['DeadKernelError']
 log = logging.getLogger('jupyasyncclient')
 
 # %% #23408417
+def _ws_scheme(scheme:str)->str: return {'http': 'ws', 'https': 'wss', 'http+unix': 'ws+unix'}.get(scheme, scheme)
+
 def _join_url(base, path, ws=False, params=None):
-    u = urlsplit(base)
-    scheme = {"http": "ws", "https": "wss"}.get(u.scheme, u.scheme) if ws else u.scheme
+    u = urlsplit(norm_uds_url(base))
+    scheme = _ws_scheme(u.scheme) if ws else u.scheme
     base_path = u.path.rstrip("/")
     full_path = f"{base_path}/{path.lstrip('/')}" if path else base_path
     query = urlencode({k: v for k, v in (params or {}).items() if v is not None})
     return urlunsplit((scheme, u.netloc, full_path, query, ""))
+
+def _ws_connect(url, **kwargs):
+    url, uds = split_uds_url(url)
+    return websockets.unix_connect(uds, url, **kwargs) if uds else websockets.connect(url, **kwargs)
 
 # %% #b5f06ba9
 @functools.cache
@@ -51,7 +57,7 @@ def build_spec(nm='jupyasyncclient/jg_spec.py', url='http://localhost:8787', spe
 class KernelApi:
     "Shared HTTP plumbing for the Jupyter kernels API: one transport, and the spec-generated ops on `api`."
     def __init__(self, base_url, token=None, headers=None, timeout=30, http_client=None, verify=True, spec=None):
-        self.base_url,self.token,self._timeout,self.verify = base_url.rstrip('/'),token or '',timeout,verify
+        self.base_url,self.token,self._timeout,self.verify = norm_uds_url(base_url).rstrip('/'),token or '',timeout,verify
         self._headers = {**(headers or {})}
         if self.token and 'Authorization' not in self._headers: self._headers['Authorization'] = f'token {self.token}'
         self.transport = AsyncTransport(timeout=timeout, client=http_client, base_headers=self._headers, verify=verify)
@@ -259,7 +265,7 @@ async def _start_ws(self: JupyAsyncKernelClient):
     params = {"session_id": self.session_id}
     if self.token: params["token"] = self.token
     ws_url = _join_url(self.base_url, self._kpath(suffix="/channels"), ws=True, params=params)
-    self._ws = await websockets.connect(ws_url, ssl=self._ws_ssl(ws_url), additional_headers=self._headers, ping_interval=30, max_size=self.max_size, open_timeout=self._timeout)
+    self._ws = await _ws_connect(ws_url, ssl=self._ws_ssl(ws_url), additional_headers=self._headers, ping_interval=30, max_size=self.max_size, open_timeout=self._timeout)
     self._send_task = asyncio.create_task(self._send_loop())
     self._recv_task = asyncio.create_task(self._recv_loop())
 

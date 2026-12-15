@@ -3,6 +3,7 @@
 import asyncio
 import httpx2
 from fastcore.meta import delegates
+from fastcore.net import split_uds_url
 
 __all__ = ['CommTransport', 'http_client', 'request_json']
 
@@ -42,6 +43,10 @@ class CommTransport(httpx2.AsyncBaseTransport):
 @delegates(httpx2.AsyncClient)
 def http_client(base_url, transport=None, **kwargs):
     "An httpx2 client for an explicit server URL and transport"
+    base_url, uds = split_uds_url(base_url)
+    if uds:
+        if transport is not None: raise ValueError("UDS URLs cannot be used with a custom `transport`")
+        transport = httpx2.AsyncHTTPTransport(uds=uds)
     return httpx2.AsyncClient(base_url=base_url, transport=transport, **kwargs)
 
 @delegates(http_client)
