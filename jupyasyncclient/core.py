@@ -170,10 +170,10 @@ def stop_channels(self: JupyAsyncKernelClient):
 
 # %% #1263d477
 @patch
-async def start_kernel(self:JupyAsyncKernelClient, kernel_name=None, *, headers_=None, **kwargs):
+async def start_kernel(self:JupyAsyncKernelClient, kernel_name=None, **kwargs):
     for k in ('path', 'cwd'):
         if kwargs.get(k) is not None: kwargs[k] = str(kwargs[k])
-    response = await self.api.kernels.create_kernel(name=kernel_name, raw_=True, body_=kwargs, headers_=headers_)
+    response = await self.api.kernels.create_kernel(name=kernel_name, raw_=True, body_=kwargs)
     model = dict2obj(response.json())
     self.kernel_id,self.owned = model['id'],response.status_code == 201
     return model
@@ -189,8 +189,8 @@ async def shutdown_kernel(self: JupyAsyncKernelClient):
 async def interrupt_kernel(self: JupyAsyncKernelClient):
     if self.kernel_id: return await self.api.kernels.interrupt(kid=self.kernel_id)
 @patch
-async def restart_kernel(self: JupyAsyncKernelClient, *, headers_=None):
-    if self.kernel_id: return await self.api.kernels.restart(kid=self.kernel_id, headers_=headers_)
+async def restart_kernel(self: JupyAsyncKernelClient):
+    if self.kernel_id: return await self.api.kernels.restart(kid=self.kernel_id)
 
 # %% #3a76e29a
 @patch
