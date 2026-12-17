@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.34
+
+### New Features
+
+- Remove `headers_` parameter from `start_kernel` and `restart_kernel` ([#47](https://github.com/AnswerDotAI/jupyasyncclient/issues/47))
+
+
 ## 0.2.33
 
 ### New Features
