@@ -8,7 +8,7 @@ Docs: https://AnswerDotAI.github.io/jupyasyncclient/core.md"""
 __all__ = ['log', 'jg_spec', 'build_spec', 'KernelApi', 'Gateway', 'start_gateway', 'JupyAsyncKernelClient', 'DeadKernelError']
 
 # %% #a0271b3e
-import asyncio, functools, inspect, json, logging, os, signal, tempfile, subprocess, time, uuid, httpx2, websockets
+import asyncio, functools, inspect, json, logging, os, shutil, signal, sys, tempfile, subprocess, time, uuid, httpx2, websockets
 from fasttransport.core import AsyncTransport
 from fastspec.oapi import OpenAPIClient, SpecParser
 from fasttransport.errors import APIError
@@ -106,6 +106,7 @@ def start_gateway(
     timeout=10,         # Seconds to wait for the gateway to bind and write its port
 ):
     "Spawn a gateway binary in the background, returning a `Gateway` once it binds and reports its port. The gateway shuts itself down when this process exits, however it ends."
+    if argv and not os.path.dirname(argv[0]) and (sib := shutil.which(argv[0], path=os.path.dirname(sys.executable))): argv = (sib, *argv[1:])
     pf = Path(tempfile.gettempdir())/f'jupygate-port-{uuid.uuid4().hex}'
     cmd = [*argv, '--port', str(port), '--port-file', str(pf), '--exit-with-parent',
         *(['--token', token] if token else []), *(['--tls'] if tls else [])]
