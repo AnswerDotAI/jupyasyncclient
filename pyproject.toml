@@ -9,7 +9,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{name = "Jeremy Howard"}]
-dynamic = ["version"]
 dependencies = [
   "jupywire>=0.1.15",
   "fasttransport>=0.0.5",
@@ -18,6 +17,7 @@ dependencies = [
   "fastspec>=0.2.15",
   "comm",
 ]
+version = "0.2.35"
 
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/jupyasyncclient"
@@ -51,9 +51,6 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 timeout = 120
 timeout_method = "thread"
-
-[tool.setuptools.dynamic]
-version = {attr = "jupyasyncclient.__version__"}
 
 [tool.fastship]
 to-meta = ["export"]
