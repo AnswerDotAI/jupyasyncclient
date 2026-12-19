@@ -39,7 +39,6 @@ dev = [
   "rustygate>=0.1.53",
   "jupygate>=0.1.0",
   "ipymini>=0.1.23",
-  "ipyfuncs>=0.0.1",
 ]
 
 [tool.setuptools.packages.find]
