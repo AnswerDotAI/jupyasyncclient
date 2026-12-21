@@ -8,7 +8,7 @@ Docs: https://AnswerDotAI.github.io/jupyasyncclient/core.md"""
 __all__ = ['log', 'jg_spec', 'build_spec', 'KernelApi', 'Gateway', 'start_gateway', 'JupyAsyncKernelClient', 'DeadKernelError']
 
 # %% #a0271b3e
-import asyncio, functools, inspect, json, logging, os, signal, tempfile, subprocess, time, uuid, httpx2, websockets
+import asyncio, functools, json, logging, os, signal, tempfile, subprocess, time, uuid, httpx2, websockets
 from fasttransport.core import AsyncTransport
 from fastspec.oapi import OpenAPIClient, SpecParser
 from fasttransport.errors import APIError
@@ -17,6 +17,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from jupywire.session import Session, validate_string_dict, to_frame, from_frame
 from jupywire.ops import EvalOps
 from jupywire.route import RouterOps, DeadKernelError
+from fastcore.aio import maybe_await
 from fastcore.basics import patch
 from fastcore.xtras import dict2obj
 from pathlib import Path
@@ -30,17 +31,12 @@ log = logging.getLogger('jupyasyncclient')
 # %% #23408417
 def _ws_scheme(scheme:str)->str: return {'http': 'ws', 'https': 'wss', 'http+unix': 'ws+unix'}.get(scheme, scheme)
 
-def _join_url(base, path, ws=False, params=None):
+def _ws_url(base, path, **params):
     u = urlsplit(norm_uds_url(base))
-    scheme = _ws_scheme(u.scheme) if ws else u.scheme
     base_path = u.path.rstrip("/")
     full_path = f"{base_path}/{path.lstrip('/')}" if path else base_path
-    query = urlencode({k: v for k, v in (params or {}).items() if v is not None})
-    return urlunsplit((scheme, u.netloc, full_path, query, ""))
-
-def _ws_connect(url, **kwargs):
-    url, uds = split_uds_url(url)
-    return websockets.unix_connect(uds, url, **kwargs) if uds else websockets.connect(url, **kwargs)
+    query = urlencode({k: v for k, v in params.items() if v is not None})
+    return urlunsplit((_ws_scheme(u.scheme), u.netloc, full_path, query, ""))
 
 # %% #b5f06ba9
 @functools.cache
@@ -71,11 +67,12 @@ class KernelApi:
         self._headers.update(headers)
         self.transport.base_headers = self._headers
 
-    def _ws_ssl(self, url):
-        "The websocket `ssl` argument for `url`: the context httpx2 builds from `verify`, as for the HTTP transport; None for ws."
-        return httpx2.create_ssl_context(self.verify) if url.startswith('wss') else None  # websockets rejects any `ssl` for ws
-
-    def _kpath(self, kernel_id='', suffix=''): return f"/api/kernels/{kernel_id}{suffix}" if kernel_id else '/api/kernels'
+    def _open_ws(self, path, session_id=None, **kwargs):
+        url = _ws_url(self.base_url, path, session_id=session_id, token=self.token or None)
+        ssl = httpx2.create_ssl_context(self.verify) if url.startswith('wss') else None
+        kwargs.update(ssl=ssl, additional_headers=self._headers, open_timeout=self._timeout)
+        url, uds = split_uds_url(url)
+        return websockets.unix_connect(uds, url, **kwargs) if uds else websockets.connect(url, **kwargs)
 
 # %% #7e20fe3d
 class Gateway:
@@ -143,8 +140,6 @@ class JupyAsyncKernelClient(RouterOps, EvalOps, KernelApi):
         self._send_q = asyncio.Queue()
         self._init_router()
         self.on_reconnect,self.refresh_headers = None,refresh_headers
-
-    def _kpath(self, kernel_id='', suffix=''): return super()._kpath(kernel_id or self.kernel_id, suffix)
 
 # %% #8dccd345
 @patch
@@ -244,9 +239,7 @@ async def _recv_loop(self: JupyAsyncKernelClient):
         with suppress(websockets.ConnectionClosed):
             async for data in self._ws:
                 msg = from_frame(data)
-                try:
-                    r = self.route(msg)
-                    if inspect.isawaitable(r): await r
+                try: await maybe_await(self.route(msg))
                 except Exception: log.exception('inbound message handler failed')
     finally:
         if not self._closing:
@@ -262,10 +255,8 @@ async def _start_ws(self: JupyAsyncKernelClient):
     if self._ws and self._ws.close_code is None: return
     for t in (self._send_task, self._recv_task):
         if t and not t.done(): t.cancel()  # a stale send loop must not steal payloads from the new one
-    params = {"session_id": self.session_id}
-    if self.token: params["token"] = self.token
-    ws_url = _join_url(self.base_url, self._kpath(suffix="/channels"), ws=True, params=params)
-    self._ws = await _ws_connect(ws_url, ssl=self._ws_ssl(ws_url), additional_headers=self._headers, ping_interval=30, max_size=self.max_size, open_timeout=self._timeout)
+    path = f"/api/kernels/{self.kernel_id}/channels" if self.kernel_id else '/api/kernels'
+    self._ws = await self._open_ws(path, self.session_id, ping_interval=30, max_size=self.max_size)
     self._send_task = asyncio.create_task(self._send_loop())
     self._recv_task = asyncio.create_task(self._recv_loop())
 
@@ -350,14 +341,22 @@ def kernel_info(self: JupyAsyncKernelClient, timeout=None): return self.kernel_i
 async def _refresh_headers(self: JupyAsyncKernelClient):
     if not self.refresh_headers: return False
     try:
-        h = self.refresh_headers()
-        if inspect.isawaitable(h): h = await h
+        h = await maybe_await(self.refresh_headers())
         if not h: return False
         self.set_headers(h)
         return True
     except Exception:
         log.warning("refresh_headers callback failed", exc_info=True)
         return False
+
+@patch
+async def _reconnect_error(self: JupyAsyncKernelClient, error, deadline):
+    try: await self.model()
+    except APIError as e:
+        if e.status_code == 404: return DeadKernelError(f'kernel {self.kernel_id} is gone: {e.message}')
+        if e.status_code and not e.retryable: return e
+    except Exception: pass  # the server is unreachable too: retry until the ceiling
+    if time.monotonic() > deadline: return ConnectionError(f'gave up reconnecting after {self.reconnect_ceiling}s: {error}')
 
 @patch
 async def _reconnect(self: JupyAsyncKernelClient):
@@ -370,14 +369,7 @@ async def _reconnect(self: JupyAsyncKernelClient):
                 refreshed = True
                 continue
             refreshed = False
-            exc = None
-            try: await self.model()
-            except APIError as he:
-                if he.status_code == 404: exc = DeadKernelError(f'kernel {self.kernel_id} is gone: {he.message}')
-                elif he.status_code and not he.retryable: exc = he
-            except Exception: pass  # the server is unreachable too: keep trying until the ceiling
-            if exc is None and time.monotonic() > deadline: exc = ConnectionError(f'gave up reconnecting after {self.reconnect_ceiling}s: {e}')
-            if exc:
+            if exc := await self._reconnect_error(e, deadline):
                 self.fail_waiters(exc)
                 raise exc
             await asyncio.sleep(delay)
@@ -385,9 +377,7 @@ async def _reconnect(self: JupyAsyncKernelClient):
         else:
             log.info("websocket reconnected")
             if self.on_reconnect:
-                try:
-                    r = self.on_reconnect()
-                    if inspect.isawaitable(r): await r
+                try: await maybe_await(self.on_reconnect())
                 except Exception: log.exception('reconnect handler failed')
             return
 

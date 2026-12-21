@@ -41,12 +41,13 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from fastcore.basics import AttrDict
 from fastcore.script import call_parse
+from fastcore.tools import replace_spans
 from fastcore.utils import atomic_save
 from fastcore.net import norm_uds_url, split_uds_url
 from fastcore.xdg import xdg_config_home
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 from websockets.sync.client import connect as ws_connect, unix_connect as ws_unix_connect
-from .core import _join_url, _ws_scheme
+from .core import _ws_url, _ws_scheme
 
 # %% #aecf6f9e
 COLAB_PUBKEY_HEADER = 'X-Colab-Ssh-Pubkey'
@@ -83,7 +84,7 @@ def gateway_ws_url(
     if u.path.rstrip('/').endswith('/ssh'):
         params = [p for p in (u.query, urlencode({'token': token}) if token else '') if p]
         return urlunsplit((_ws_scheme(u.scheme), u.netloc, u.path, '&'.join(params), ''))
-    return _join_url(url, path, ws=True, params={'token': token} if token else None)
+    return _ws_url(url, path, token=token or None)
 
 # %% #86d8c5e8
 def default_identity(
@@ -130,6 +131,10 @@ def load_ssh_sessions(store:str|Path=None)->dict:
     return json.loads(p.read_text()) if p.exists() else {}
 
 # %% #e03b8f42
+def _write_sessions(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with atomic_save(p, mode='w', perms=0o600) as f: json.dump(data, f, indent=2)
+
 def save_ssh_session(
     host:str, # SSH Host alias key
     entry:dict, # Connection fields (`url`, `headers`, `token_file`, `pubkey_header`, etc.)
@@ -139,9 +144,7 @@ def save_ssh_session(
     p = ssh_store_path(store)
     data = load_ssh_sessions(p)
     data[host] = {k: v for k, v in entry.items() if v is not None}
-    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with atomic_save(p, mode='w') as f: json.dump(data, f, indent=2)
-    os.chmod(p, 0o600)
+    _write_sessions(p, data)
     return AttrDict(data[host])
 
 def get_ssh_session(host:str, store:str|Path=None)->AttrDict|None:
@@ -155,32 +158,19 @@ def remove_ssh_session(host:str, store:str|Path=None)->bool:
     data = load_ssh_sessions(p)
     if host not in data: return False
     del data[host]
-    with atomic_save(p, mode='w') as f: json.dump(data, f, indent=2)
-    os.chmod(p, 0o600)
+    _write_sessions(p, data)
     return True
 
 # %% #7c126b97
-def _host_matches(line:str, host:str)->bool:
-    toks = line.split('#', 1)[0].split()
-    return len(toks) > 1 and toks[0].lower() == 'host' and host in toks[1:]
-
-def _has_ssh_host(cfg:str, host:str)->bool: return any(_host_matches(ln, host) for ln in cfg.splitlines())
-
-def _replace_ssh_host(cfg:str, host:str, block:str)->str:
-    lines, out, i = cfg.splitlines(keepends=True), [], 0
-    while i < len(lines):
-        if _host_matches(lines[i], host):
-            out.append(block)
-            i += 1
-            while i < len(lines):
-                toks = lines[i].split('#', 1)[0].split()
-                if toks and toks[0].lower() in ('host', 'match'): break
-                i += 1
-            if i < len(lines) and not block.endswith('\n\n'): out.append('\n')
-        else:
-            out.append(lines[i])
-            i += 1
-    return ''.join(out)
+def _host_spans(cfg, host):
+    start, pos = None, 0
+    for line in cfg.splitlines(keepends=True):
+        words = line.partition('#')[0].split()
+        if words and words[0].lower() in ('host','match'):
+            if start is not None: yield start, pos
+            start = pos if words[0].lower()=='host' and host in words[1:] else None
+        pos += len(line)
+    if start is not None: yield start, pos
 
 # %% #6fe8ab13
 def _proxy_bin()->str:
@@ -224,16 +214,16 @@ def update_ssh_config(
     "Ensure a `Host <host>` entry exists in `ssh_config` (idempotent unless `replace=True`)."
     cfg_path = Path(ssh_config).expanduser()
     cfg = cfg_path.read_text() if cfg_path.exists() else ''
+    spans = list(_host_spans(cfg, host))
+    if spans and not replace: return cfg_path
     block = ssh_host_block(host, user=user, identity=identity, ssh_dir=cfg_path.parent, proxy_cmd=proxy_cmd, store=store)
-    if _has_ssh_host(cfg, host):
-        if not replace: return cfg_path
-        new_cfg = _replace_ssh_host(cfg, host, block)
+    if spans: cfg = replace_spans(cfg, [(span, block + ('\n' if span[1]<len(cfg) else '')) for span in spans])
     else:
-        sep = '' if not cfg else ('\n\n' if not cfg.endswith('\n') else ('' if cfg.endswith('\n\n') else '\n'))
-        new_cfg = cfg + sep + block
+        if cfg and not cfg.endswith('\n\n'): cfg += '\n' if cfg.endswith('\n') else '\n\n'
+        cfg += block
     cfg_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not cfg_path.exists(): cfg_path.touch(mode=0o600)
-    cfg_path.write_text(new_cfg)
+    cfg_path.write_text(cfg)
     return cfg_path
 
 def setup_ssh(
@@ -374,27 +364,24 @@ def main(
 ):
     "Configure `~/.ssh/config` or bridge OpenSSH `ProxyCommand` over WebSockets for Colab, Solveit, and Rustygate."
     if colab and solveit: raise SystemExit('Pass at most one of --colab or --solveit.')
-    if proxy:
-        ws_url = colab_ws_url(url, token) if (colab and url and token) else (solveit_ws_url(url) if (solveit and url) else url)
-        hdrs = {'X-Colab-Client-Agent': 'colab-cli'} if colab else None
-        tf = token_file or (SOLVEIT_SESSION_FILE if solveit and not bearer and not host else None)
-        raise SystemExit(proxy_ssh(host, url=ws_url, identity=identity, token=None if colab else token,
-            bearer=bearer, token_file=tf, headers=hdrs, store=store))
+    headers = None
     if colab:
-        h = host or 'colab'
-        ws_url = colab_ws_url(url, token) if (url and token) else url
-        hdrs = {'X-Colab-Client-Agent': 'colab-cli'} if ws_url else None
-        cmd = setup_ssh(h, ws_url, user=user or 'root', identity=identity, headers=hdrs,
-            ssh_config=ssh_config, store=store, replace=replace)
+        if url and token: url = colab_ws_url(url, token)
+        if proxy or url: headers = {'X-Colab-Client-Agent': 'colab-cli'}
+        token = None
+    if solveit and url: url = solveit_ws_url(url)
+    if proxy:
+        if solveit and not host and not bearer: token_file = token_file or SOLVEIT_SESSION_FILE
+        raise SystemExit(proxy_ssh(host, url=url, identity=identity, token=token, bearer=bearer, token_file=token_file, headers=headers, store=store))
+
+    if colab:
+        host, user = host or 'colab', user or 'root'
+        bearer = token_file = None
     elif solveit:
-        h = host or 'solveit'
-        ws_url = solveit_ws_url(url) if url else None
-        tf = token_file or (None if bearer else SOLVEIT_SESSION_FILE)
-        cmd = setup_ssh(h, ws_url, user=user or 'solveit', identity=identity, bearer=bearer,
-            token_file=tf if (ws_url or token_file) else None, ssh_config=ssh_config, store=store, replace=replace)
+        host, user = host or 'solveit', user or 'solveit'
+        if url and not bearer: token_file = token_file or SOLVEIT_SESSION_FILE
     else:
-        h = host or 'rustygate'
-        ws_url = gateway_ws_url(url, token=token) if url else None
-        cmd = setup_ssh(h, ws_url, user=user, identity=identity, bearer=bearer, token_file=token_file,
-            ssh_config=ssh_config, store=store, replace=replace)
-    print(cmd)
+        host = host or 'rustygate'
+        if url: url = gateway_ws_url(url, token=token)
+    print(setup_ssh(host, url, user=user, identity=identity, headers=headers, bearer=bearer,
+        token_file=token_file, ssh_config=ssh_config, store=store, replace=replace))

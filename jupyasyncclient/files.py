@@ -110,6 +110,9 @@ class JupyAsyncCellsClient(JupyAsyncFilesClient):
 
     def __getitem__(self, ids): return self._lookup(ids)
 
+    @property
+    def _target(self): return dict(path=self.path) if self.kernel_id is None else dict(kid=self.kernel_id)
+
 # %% #f408a806
 def _cs(v):
     "A comma-separated str from a str, an int, an iterable, or None"
@@ -136,8 +139,8 @@ async def view(
     compare=None, # Compare inputs with this Git ref; returns its resolved commit and computed cell change fields
 ):
     "The selected cells with their notebook path, requested metadata, matched ids and comparison commit."
-    return await (self.api.cells.get_cells if self.kernel_id is None else self.api.kernels.get_kernel_cells)(
-        **(dict(path=self.path) if self.kernel_id is None else dict(kid=self.kernel_id)),
+    get = self.api.cells.get_cells if self.kernel_id is None else self.api.kernels.get_kernel_cells
+    return await get(**self._target,
         ids=_cs(ids), idx=_cs(idx), section=section, ancestors=ancestors, before=before, after=after, q=q, cell_type=cell_type,
         meta=None if meta is None else json.dumps(meta), meta_not=None if meta_not is None else json.dumps(meta_not),
         limit=limit, max_tokens=max_tokens, context=context, fields=fields, compare=compare)
@@ -152,15 +155,14 @@ async def cells(self:JupyAsyncCellsClient, ids=None, **kwargs):
 @patch
 async def apply(self:JupyAsyncCellsClient, ops):
     "Apply `ops` in order, returning ids of added cells."
-    m = await (self.api.cells.post_cells if self.kernel_id is None else self.api.kernels.post_kernel_cells)(
-        **(dict(path=self.path) if self.kernel_id is None else dict(kid=self.kernel_id)), ops=ops)
+    post = self.api.cells.post_cells if self.kernel_id is None else self.api.kernels.post_kernel_cells
+    m = await post(**self._target, ops=ops)
     return m['added_ids']
 
 @patch
 async def command(self:JupyAsyncCellsClient, op, **kwargs):
     "Apply a semantic message command, returning ids of added cells."
-    m = await self.api.messages.post_messages(op=op,
-        **(dict(path=self.path) if self.kernel_id is None else dict(kid=self.kernel_id)), body_=kwargs)
+    m = await self.api.messages.post_messages(op=op, **self._target, body_=kwargs)
     return m['added_ids']
 
 @patch
@@ -168,49 +170,50 @@ async def _lookup(self:JupyAsyncCellsClient, ids):
     one = isinstance(ids, str)
     want = [ids] if one else list(ids)
     got = await self.cells(ids=want)
-    if len(got)!=len(want): raise KeyError(', '.join(i for i in want if i not in {c['id'] for c in got}))
+    if len(got)!=len(want):
+        found = {c['id'] for c in got}
+        raise KeyError(', '.join(i for i in want if i not in found))
     return got[0] if one else got
 
 # %% #c4eec70d
-def _update_cell(cell, fields):
-    cell.update({k:v for k,v in fields.items() if k not in ('op','id','output_changed') and (k!='outputs' or fields.get('output_changed'))})
-    if cell['cell_type']=='code':
-        cell.setdefault('outputs', [])
-        cell.setdefault('execution_count', None)
+def _code_defaults(cell):
+    cell.setdefault('outputs', [])
+    cell.setdefault('execution_count', None)
+
+def _update_cell(cell, fields, output_changed):
+    cell.update({k:v for k,v in fields.items() if k not in ('op','id','output_changed') and (k!='outputs' or output_changed)})
+    if cell['cell_type']=='code': _code_defaults(cell)
     else:
         cell.pop('outputs', None)
         cell.pop('execution_count', None)
 
 def _insert_cells(cells, rows, op):
-    ids = [c['id'] for c in cells]
     anchor = op.get('after') or op.get('before')
-    at = ids.index(anchor) + bool(op.get('after')) if anchor in ids else len(cells)
+    at = next((i + bool(op.get('after')) for i,c in enumerate(cells) if c['id']==anchor), len(cells))
     cells[at:at] = rows
 
 # %% #0d2b9fa0
 def apply_ops(cells, ops):
     "Apply cell broadcast operations in order to `cells` in place and return that list."
+    by_id = {c['id']:c for c in cells}
     for o in ops:
-        ids = [c['id'] for c in cells]
         op = o['op']
         if op=='move':
-            by_id = {c['id']:c for c in cells}
+            ids = set(o['ids'])
             rows = [by_id[i] for i in o['ids'] if i in by_id]
-            cells[:] = [c for c in cells if c['id'] not in o['ids']]
+            cells[:] = [c for c in cells if c['id'] not in ids]
             _insert_cells(cells, rows, o)
-        elif op=='update' and o['id'] in ids: _update_cell(cells[ids.index(o['id'])], o)
         elif op in ('add','update'):
             c = dict(o['cell']) if op=='add' else {k:v for k,v in o.items() if k not in ('op','output_changed')}
-            if c.get('id') in ids: _update_cell(cells[ids.index(c['id'])], c | dict(output_changed=o.get('output_changed', False)))
+            if c['id'] in by_id: _update_cell(by_id[c['id']], c, o.get('output_changed'))
             else:
                 c.setdefault('cell_type', 'code')
                 c.setdefault('metadata', {})
-                if c['cell_type']=='code':
-                    c.setdefault('outputs', [])
-                    c.setdefault('execution_count', None)
+                if c['cell_type']=='code': _code_defaults(c)
                 _insert_cells(cells, [c], o)
+                by_id[c['id']] = c
         elif op=='delete':
-            if o['id'] in ids: del cells[ids.index(o['id'])]
+            if o['id'] in by_id: cells.remove(by_id.pop(o['id']))
         elif op=='meta': pass
         else: raise ValueError(f"unhandled op: {op}")
     return cells

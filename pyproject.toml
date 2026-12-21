@@ -12,7 +12,7 @@ authors = [{name = "Jeremy Howard"}]
 dependencies = [
   "jupywire>=0.1.15",
   "fasttransport>=0.0.5",
-  "fastcore>=2.3.21",
+  "fastcore>=2.3.28",
   "websockets>=14",
   "fastspec>=0.2.15",
   "comm",

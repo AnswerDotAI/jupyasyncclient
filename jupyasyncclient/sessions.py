@@ -15,7 +15,7 @@ from fastcore.basics import patch
 from .core import KernelApi, JupyAsyncKernelClient
 
 # %% #b8e2a670
-def _kernel_ref(kernel=None, kernel_name=None, kernel_id=None):
+def _kernel_ref(kernel, kernel_name, kernel_id):
     k = dict(kernel or {})
     if kernel_name is not None: k['name'] = kernel_name
     if kernel_id is not None: k['id'] = kernel_id

@@ -31,7 +31,7 @@ __all__ = ['JupyAsyncTerminalClient']
 import json
 from contextlib import suppress
 from fastcore.basics import patch
-from .core import KernelApi, _join_url, _ws_connect
+from .core import KernelApi
 
 # %% #53b412c9
 class JupyAsyncTerminalClient(KernelApi):
@@ -54,9 +54,7 @@ class JupyAsyncTerminalClient(KernelApi):
 @patch
 async def connect(self:JupyAsyncTerminalClient):
     "Open `/terminals/websocket/{name}` and return the `setup` frame; replayed scrollback follows as `stdout` frames."
-    params = dict(token=self.token) if self.token else None
-    url = _join_url(self.base_url, f'/terminals/websocket/{self.name}', ws=True, params=params)
-    self._ws = await _ws_connect(url, ssl=self._ws_ssl(url), additional_headers=self._headers, max_size=None, open_timeout=self._timeout)
+    self._ws = await self._open_ws(f'/terminals/websocket/{self.name}', max_size=None)
     return json.loads(await self._ws.recv())
 
 @patch
