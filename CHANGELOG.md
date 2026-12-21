@@ -2,6 +2,17 @@
 
 <!-- do not remove -->
 
+## 0.2.35
+
+### New Features
+
+- Remove deprecated ipyfuncs examples and dev dependency ([#49](https://github.com/AnswerDotAI/jupyasyncclient/pull/49)), thanks to [@jph00](https://github.com/jph00)
+
+### Bug Fixes
+
+- Preserve shared SSH host configuration ([#50](https://github.com/AnswerDotAI/jupyasyncclient/pull/50)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.34
 
 ### New Features
