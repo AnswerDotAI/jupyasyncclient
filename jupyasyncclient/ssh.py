@@ -14,7 +14,7 @@ Colab, Solveit, and bare Rustygate gateways share the same binary-frame SSH wire
 
 `save_ssh_session`, `get_ssh_session`, and `remove_ssh_session` manage per-host connection settings in `$XDG_CONFIG_HOME/jupyasyncclient/ssh.json` (mode `0600`) so `ProxyCommand` lines stay short and never embed secrets directly in `~/.ssh/config`.
 
-`update_ssh_config` appends a `Host <host>` stanza when absent, or replaces it when `replace=True`. `setup_ssh` combines session persistence and config updates, returning `ssh <host>`.
+`update_ssh_config` appends a missing `Host` block. With `replace=True`, it replaces an existing block only if the alias is listed alone. Split shared blocks such as `Host solveit other` before replacing one alias. `setup_ssh` checks the config before saving the session and returns `ssh <host>`.
 
 ## WebSocket-to-stdio bridge
 
@@ -162,13 +162,16 @@ def remove_ssh_session(host:str, store:str|Path=None)->bool:
     return True
 
 # %% #7c126b97
-def _host_spans(cfg, host):
+def _host_spans(cfg, host, replace):
     start, pos = None, 0
     for line in cfg.splitlines(keepends=True):
         words = line.partition('#')[0].split()
         if words and words[0].lower() in ('host','match'):
             if start is not None: yield start, pos
-            start = pos if words[0].lower()=='host' and host in words[1:] else None
+            start = None
+            if words[0].lower()=='host' and host in words[1:]:
+                if replace and len(words)>2: raise ValueError(f'Split the shared Host block for {host!r} before replacing it')
+                start = pos
         pos += len(line)
     if start is not None: yield start, pos
 
@@ -209,12 +212,12 @@ def update_ssh_config(
     ssh_config:str|Path='~/.ssh/config', # OpenSSH config file to update
     proxy_cmd:str=None, # Explicit `ProxyCommand` override
     store:str|Path=None, # Optional non-default session store path
-    replace:bool=False, # Replace an existing `Host <host>` block instead of keeping it
+    replace:bool=False, # Replace a single-alias `Host <host>` block instead of keeping it
 )->Path:
-    "Ensure a `Host <host>` entry exists in `ssh_config` (idempotent unless `replace=True`)."
+    "Ensure a `Host <host>` entry exists in `ssh_config` and refuse to replace a shared block."
     cfg_path = Path(ssh_config).expanduser()
     cfg = cfg_path.read_text() if cfg_path.exists() else ''
-    spans = list(_host_spans(cfg, host))
+    spans = list(_host_spans(cfg, host, replace))
     if spans and not replace: return cfg_path
     block = ssh_host_block(host, user=user, identity=identity, ssh_dir=cfg_path.parent, proxy_cmd=proxy_cmd, store=store)
     if spans: cfg = replace_spans(cfg, [(span, block + ('\n' if span[1]<len(cfg) else '')) for span in spans])
@@ -243,12 +246,12 @@ def setup_ssh(
     meta:dict=None, # Extra metadata to store alongside the session (e.g. `endpoint`, `expire_time`)
 )->str:
     "Save `host` connection details (when given) and ensure `Host <host>` exists in `ssh_config`."
+    update_ssh_config(host, user=user, identity=identity, ssh_config=ssh_config, store=store, replace=replace)
     if any(x is not None for x in (url, headers, token, bearer, token_file, meta)):
         entry = dict(meta or {})
         entry.update(url=url, user=user, identity=identity, headers=headers, token=token, bearer=bearer,
             token_file=str(Path(token_file).expanduser()) if token_file else None, pubkey_header=pubkey_header)
         save_ssh_session(host, entry, store=store)
-    update_ssh_config(host, user=user, identity=identity, ssh_config=ssh_config, store=store, replace=replace)
     return f'ssh {host}'
 
 # %% #bb28a54f
