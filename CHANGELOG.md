@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.36
+
+### Bug Fixes
+
+- Keep saved SSH credentials on their host and preserve adjacent config blocks ([#51](https://github.com/AnswerDotAI/jupyasyncclient/pull/51)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.35
 
 ### New Features
