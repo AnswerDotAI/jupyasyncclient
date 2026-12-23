@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.37
+
+### Bug Fixes
+
+- Replace stale SSH gateway tokens on reconnect ([#52](https://github.com/AnswerDotAI/jupyasyncclient/pull/52)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.36
 
 ### Bug Fixes
