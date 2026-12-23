@@ -38,7 +38,7 @@ __all__ = ['COLAB_PUBKEY_HEADER', 'SSH_KEY_NAMES', 'SOLVEIT_SESSION_FILE', 'cola
 import json, os, re, shlex, shutil, subprocess, sys, threading
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from fastcore.basics import AttrDict
 from fastcore.script import call_parse
 from fastcore.tools import replace_spans
@@ -78,13 +78,14 @@ def gateway_ws_url(
     path:str='/api/ssh', # Endpoint path appended when `url` is a base URL
     token:str=None, # Optional gateway `?token=` query parameter
 )->str:
-    "Normalize a Rustygate or generic gateway URL to an SSH WebSocket endpoint."
-    url = norm_uds_url(url)
-    u = urlsplit(url)
-    if u.path.rstrip('/').endswith('/ssh'):
-        params = [p for p in (u.query, urlencode({'token': token}) if token else '') if p]
-        return urlunsplit((_ws_scheme(u.scheme), u.netloc, u.path, '&'.join(params), ''))
-    return _ws_url(url, path, token=token or None)
+    "Build an SSH WebSocket URL. An explicit token replaces a token in a saved endpoint."
+    u = urlsplit(norm_uds_url(url))
+    if not u.path.rstrip('/').endswith('/ssh'): return _ws_url(url, path, token=token or None)
+    query = u.query
+    if token:
+        params = [(k,v) for k,v in parse_qsl(query, keep_blank_values=True) if k!='token']
+        query = urlencode([*params, ('token', token)])
+    return urlunsplit((_ws_scheme(u.scheme), u.netloc, u.path, query, ''))
 
 # %% #86d8c5e8
 def default_identity(
@@ -190,7 +191,7 @@ def ssh_host_block(
     store:str|Path=None, # Non-default session store path to pass to `jac-ssh --proxy`
 )->str:
     "Render an OpenSSH `Host` stanza pointing `ProxyCommand` at `jac-ssh --proxy`."
-    key = identity or default_identity(ssh_dir or Path('~/.ssh').expanduser())
+    key = identity or default_identity(ssh_dir or '~/.ssh')
     if not proxy_cmd:
         parts = [_proxy_bin(), '--proxy', '--host', shlex.quote(host)]
         if key: parts += ['--identity', shlex.quote(key)]
@@ -216,16 +217,18 @@ def update_ssh_config(
 )->Path:
     "Ensure a `Host <host>` entry exists in `ssh_config` and refuse to replace a shared block."
     cfg_path = Path(ssh_config).expanduser()
-    cfg = cfg_path.read_text() if cfg_path.exists() else ''
+    exists = cfg_path.exists()
+    cfg = cfg_path.read_text() if exists else ''
     spans = list(_host_spans(cfg, host, replace))
     if spans and not replace: return cfg_path
     block = ssh_host_block(host, user=user, identity=identity, ssh_dir=cfg_path.parent, proxy_cmd=proxy_cmd, store=store)
     if spans: cfg = replace_spans(cfg, [(span, block + ('\n' if span[1]<len(cfg) else '')) for span in spans])
     else:
-        if cfg and not cfg.endswith('\n\n'): cfg += '\n' if cfg.endswith('\n') else '\n\n'
+        if cfg and not cfg.endswith('\n\n'): cfg = cfg.removesuffix('\n') + '\n\n'
         cfg += block
-    cfg_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if not cfg_path.exists(): cfg_path.touch(mode=0o600)
+    if not exists:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        cfg_path.touch(mode=0o600)
     cfg_path.write_text(cfg)
     return cfg_path
 
@@ -293,8 +296,10 @@ def bridge_ws(
     return 0
 
 # %% #f11bcabd
-def _read_token_file(path:str|Path)->str:
-    p = Path(path).expanduser()
+def _proxy_bearer(sess, bearer, token_file):
+    if not (bearer or token_file): bearer,token_file = sess.get('bearer'),sess.get('token_file')
+    if bearer or not token_file: return bearer
+    p = Path(token_file).expanduser()
     if not p.exists(): raise FileNotFoundError(f'Token file not found: {p} (run `solveit-login` first)')
     tok = p.read_text().strip()
     if not tok: raise RuntimeError(f'Token file is empty: {p}')
@@ -322,9 +327,7 @@ def proxy_ssh(
         if not (target := url or sess.get('url')): raise ValueError('no target URL provided or saved.')
         ws_url = gateway_ws_url(target, token=token or sess.get('token'))
         hdrs = {**(sess.get('headers') or {}), **(headers or {})}
-        if not (bearer or token_file): bearer,token_file = sess.get('bearer'),sess.get('token_file')
-        if token_file and not bearer: bearer = _read_token_file(token_file)
-        if bearer: hdrs['Authorization'] = f'Bearer {bearer}'
+        if auth := _proxy_bearer(sess, bearer, token_file): hdrs['Authorization'] = f'Bearer {auth}'
         hdrs[pubkey_header or sess.get('pubkey_header') or COLAB_PUBKEY_HEADER] = resolve_pubkey(identity or sess.get('identity'))
     except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as e:
         print(f'[jac-ssh] {e}', file=sys.stderr)
@@ -334,12 +337,10 @@ def proxy_ssh(
         kw = dict(additional_headers=hdrs, compression=None, max_size=None, ping_interval=20)
         with (ws_unix_connect(uds, ws_url, **kw) if uds else ws_connect(ws_url, **kw)) as ws:
             return bridge_ws(ws, stdin_fd=stdin_fd, stdout=stdout)
-    except InvalidStatus as e:
-        print(f'[jac-ssh] {_explain_handshake_error(e.response.status_code, e.response.body or b"")}', file=sys.stderr)
-        return 1
-    except (WebSocketException, OSError) as e:
-        print(f'[jac-ssh] WebSocket connection failed: {e}', file=sys.stderr)
-        return 1
+    except InvalidStatus as e: msg = _explain_handshake_error(e.response.status_code, e.response.body or b'')
+    except (WebSocketException, OSError) as e: msg = f'WebSocket connection failed: {e}'
+    print(f'[jac-ssh] {msg}', file=sys.stderr)
+    return 1
 
 # %% #5830fe94
 SOLVEIT_SESSION_FILE = xdg_config_home()/'solveit'/'session'
@@ -374,9 +375,8 @@ def main(
         if url:
             url = solveit_ws_url(url)
             if not bearer: token_file = token_file or SOLVEIT_SESSION_FILE
-    else:
-        default_host = 'rustygate'
-        if url and not proxy: url = gateway_ws_url(url, token=token)
-    opts = dict(identity=identity, headers=headers, bearer=bearer, token_file=token_file, store=store)
-    if proxy: raise SystemExit(proxy_ssh(host, url=url, token=token, **opts))
-    print(setup_ssh(host or default_host, url, user=user, ssh_config=ssh_config, replace=replace, **opts))
+    else: default_host = 'rustygate'
+    opts = dict(url=url, identity=identity, headers=headers, bearer=bearer, token_file=token_file, store=store)
+    if proxy or (url and not solveit): opts['token'] = token
+    if proxy: raise SystemExit(proxy_ssh(host, **opts))
+    print(setup_ssh(host or default_host, user=user, ssh_config=ssh_config, replace=replace, **opts))
