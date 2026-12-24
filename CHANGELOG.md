@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.38
+
+### Bug Fixes
+
+- Preserve execution IDs and allow callbacks to close their own client ([#53](https://github.com/AnswerDotAI/jupyasyncclient/pull/53)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.37
 
 ### Bug Fixes
