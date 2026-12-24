@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{name = "Jeremy Howard"}]
 dependencies = [
-  "jupywire>=0.1.15",
+  "jupywire>=0.1.19",
   "fasttransport>=0.0.5",
   "fastcore>=2.3.28",
   "websockets>=14",
