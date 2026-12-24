@@ -103,25 +103,27 @@ def start_gateway(
     timeout=10,         # Seconds to wait for the gateway to bind and write its port
 ):
     "Spawn a gateway binary in the background, returning a `Gateway` once it binds and reports its port. The gateway shuts itself down when this process exits, however it ends."
-    pf = Path(tempfile.gettempdir())/f'jupygate-port-{uuid.uuid4().hex}'
-    cmd = [*argv, '--port', str(port), '--port-file', str(pf), '--exit-with-parent',
-        *(['--token', token] if token else []), *(['--tls'] if tls else [])]
-    proc = subprocess.Popen(cmd, start_new_session=True)  # the terminal's Ctrl-C stays with the owner, which stops the gateway after its kernels
-    try:
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            if proc.poll() is not None: raise RuntimeError(f'gateway exited with {proc.returncode}')
-            if pf.exists():
-                if text := pf.read_text().strip(): return Gateway(proc, f'{"https" if tls else "http"}://127.0.0.1:{int(text)}')
-            time.sleep(0.05)
-        raise TimeoutError(f'gateway not listening after {timeout}s')
-    except BaseException:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        raise
-    finally:
-        with suppress(OSError): pf.unlink()
+    with tempfile.TemporaryDirectory() as tmp:
+        pf = Path(tmp)/'port'
+        cmd = [*argv, '--port', str(port), '--port-file', str(pf), '--exit-with-parent']
+        if token: cmd += ['--token', token]
+        if tls: cmd.append('--tls')
+        # Keep terminal Ctrl-C with the owner, which stops the gateway after its kernels.
+        proc = subprocess.Popen(cmd, start_new_session=True)
+        try:
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                if proc.poll() is not None: raise RuntimeError(f'gateway exited with {proc.returncode}')
+                if pf.exists() and (text := pf.read_text().strip()):
+                    scheme = 'https' if tls else 'http'
+                    return Gateway(proc, f'{scheme}://127.0.0.1:{int(text)}')
+                time.sleep(0.05)
+            raise TimeoutError(f'gateway not listening after {timeout}s')
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            raise
 
 # %% #7efec2a1
 class JupyAsyncKernelClient(RouterOps, EvalOps, KernelApi):
@@ -144,18 +146,18 @@ class JupyAsyncKernelClient(RouterOps, EvalOps, KernelApi):
 # %% #8dccd345
 @patch
 async def aclose(self: JupyAsyncKernelClient):
+    "Allow up to two seconds for queued sends, then close this client without deleting the kernel."
     self._closing = True
     if self._send_task and not self._send_task.done():   # the None sentinel ends `_send_loop` once the queue has drained
         self._send_q.put_nowait(None)
         with suppress(asyncio.CancelledError, Exception):
             async with asyncio.timeout(2): await self._send_task
-    for t in (self._start_task, self._send_task, self._recv_task):
-        if t and not t.done(): t.cancel()
-    if self._ws and self._ws.close_code is None: await self._ws.close()
-    for t in (self._start_task, self._send_task, self._recv_task):
-        if t:
-            with suppress(asyncio.CancelledError, Exception): await t
     self.fail_waiters(RuntimeError('client closed'))
+    tasks = [t for t in (self._start_task, self._send_task, self._recv_task) if t and t is not asyncio.current_task()]
+    for t in tasks: t.cancel()
+    if self._ws and self._ws.close_code is None: await self._ws.close()
+    for t in tasks:
+        with suppress(asyncio.CancelledError, Exception): await t
     self._ws = None
 
 @patch
@@ -261,15 +263,6 @@ async def _start_ws(self: JupyAsyncKernelClient):
     self._recv_task = asyncio.create_task(self._recv_loop())
 
 # %% #6606950e
-@patch
-def _exec_req(self: JupyAsyncKernelClient, name, content=None, channel="shell", metadata=None, subshell_id=None, parent=None, msg_id=None, buffers=None):
-    "Build and queue a protocol message without waiting for its reply; return its msg_id."
-    msg = self.session.msg(name, content, metadata=metadata, parent=parent)
-    if buffers: msg["buffers"] = buffers
-    if subshell_id: msg["header"]["subshell_id"] = subshell_id
-    if msg_id: msg["header"]["msg_id"] = msg_id
-    return self.send(msg, channel)
-
 def _gen_request(self, name):
     "Create an awaitable reply sender for a public `*_request` name. Other names raise AttributeError. Assign this to the class: module-level __getattr__ would invoke PEP 562 instead."
     if name.startswith("_") or not name.endswith("_request"): raise AttributeError(name)
@@ -307,8 +300,9 @@ def execute(self: JupyAsyncKernelClient, code='', silent=False, store_history=Tr
     if cell_id is None and not isinstance(code, str): raise ValueError(f"code {code!r} must be a string")
     validate_string_dict(user_expressions)
     content = dict(code=code) if cell_id is None else dict(cell_id=cell_id)
-    return self._exec_req("execute_request", content | dict(silent=silent, store_history=store_history, user_expressions=user_expressions,
-        allow_stdin=allow_stdin, stop_on_error=stop_on_error), metadata=metadata, subshell_id=subshell_id, msg_id=msg_id, buffers=buffers)
+    content.update(silent=silent, store_history=store_history, user_expressions=user_expressions, allow_stdin=allow_stdin, stop_on_error=stop_on_error)
+    msg = self._request_msg('execute_request', content, metadata, buffers, msg_id or None, subshell_id or None)
+    return self.send(msg, 'shell')
 
 # %% #d75ce9da
 @patch
@@ -388,18 +382,28 @@ def shutdown(self: JupyAsyncKernelClient, restart=False, timeout=None):
 
 # %% #1239b481
 @patch(cls_method=True)
-async def connect(cls:JupyAsyncKernelClient, base_url, kernel=None, token=None, timeout=60, verify=True,
-    default_timeout=None, headers=None, refresh_headers=None, **kwargs):
-    "Return a ready client; only a newly created kernel is owned."
-    self = cls(base_url, kernel_id=kernel, token=token, headers=headers, timeout=None if timeout is None else max(timeout, 30), verify=verify, default_timeout=default_timeout, refresh_headers=refresh_headers)
+async def connect(
+    cls:JupyAsyncKernelClient,
+    base_url, # Server URL
+    kernel=None, # Existing kernel id to attach to, or None to request a kernel
+    token=None, # Server authentication token
+    timeout=60, # Seconds for the readiness reply (None uses default_timeout). Transport timeout is at least 30 seconds or unlimited for None.
+    verify=True, # TLS certificate verification or SSL context
+    default_timeout=None, # Seconds for requests, runs and message queues without their own timeout
+    headers=None, # HTTP and websocket headers
+    refresh_headers=None, # Callback returning updated headers for reconnection
+    **kwargs, # Kernel creation options, ignored when attaching
+):
+    "Return a ready client. On failure or context exit, delete only a kernel this client created."
+    transport_timeout = None if timeout is None else max(timeout, 30)
+    self = cls(base_url, kernel_id=kernel, token=token, headers=headers, timeout=transport_timeout,
+        verify=verify, default_timeout=default_timeout, refresh_headers=refresh_headers)
     try:
         if kernel is None: await self.start_kernel(**kwargs)
-        self.start_channels()
-        await self.wait_for_ready(timeout=timeout)
+        return await self.wait_for_ready(timeout=timeout)
     except BaseException:
         await self.__aexit__()
         raise
-    return self
 
 @patch
 async def __aenter__(self:JupyAsyncKernelClient): return self
