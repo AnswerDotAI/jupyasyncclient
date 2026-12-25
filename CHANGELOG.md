@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.39
+
+### Bug Fixes
+
+- Distinguish an empty saved SSH session from an unknown alias ([#54](https://github.com/AnswerDotAI/jupyasyncclient/pull/54)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.38
 
 ### Bug Fixes
