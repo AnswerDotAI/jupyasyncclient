@@ -45,7 +45,7 @@ from fastcore.tools import replace_spans
 from fastcore.utils import atomic_save
 from fastcore.net import norm_uds_url, split_uds_url
 from fastcore.xdg import xdg_config_home
-from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
+from websockets.exceptions import InvalidStatus, WebSocketException
 from websockets.sync.client import connect as ws_connect, unix_connect as ws_unix_connect
 from .core import _ws_url, _ws_scheme
 
@@ -286,11 +286,10 @@ def bridge_ws(
             with suppress(Exception): ws.close()
     threading.Thread(target=_stdin_to_ws, daemon=True).start()
     try:
-        for frame in ws:
-            if isinstance(frame, str): frame = frame.encode('utf-8')
-            stdout.write(frame)
+        while True:
+            stdout.write(ws.recv(decode=False))
             stdout.flush()
-    except (ConnectionClosed, WebSocketException, OSError): pass
+    except (WebSocketException, OSError): pass
     finally:
         with suppress(Exception): ws.close()
     return 0
