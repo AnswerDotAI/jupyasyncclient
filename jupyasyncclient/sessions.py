@@ -66,12 +66,11 @@ async def patch(
     **kwargs
 ):
     "Update session `sid` metadata or kernel binding."
-    body = dict(kwargs)
-    if path is not None: body['path'] = str(path)
-    if name is not None: body['name'] = name
-    if type is not None: body['type'] = type
-    if (k := _kernel_ref(kernel, kernel_name, kernel_id)) is not None: body['kernel'] = k
-    return await self.api.sessions.patch_session(sid=sid, body_=body)
+    if path is not None: kwargs['path'] = str(path)
+    if name is not None: kwargs['name'] = name
+    if type is not None: kwargs['type'] = type
+    if (k := _kernel_ref(kernel, kernel_name, kernel_id)) is not None: kwargs['kernel'] = k
+    return await self.api.sessions.patch_session(sid=sid, body_=kwargs)
 
 @patch
 async def rename(self:JupyAsyncSessionsClient, sid, path, name=None):

@@ -322,8 +322,8 @@ def proxy_ssh(
     "Connect to an SSH-over-WebSocket endpoint and bridge stdio for OpenSSH `ProxyCommand`."
     try:
         if host is not None and url is not None: raise ValueError('Pass either a host alias or a URL, not both.')
-        sess = (host and get_ssh_session(host, store)) or {}
-        if host and not sess: raise ValueError(f'session {host!r} not found in {ssh_store_path(store)}.')
+        sess = get_ssh_session(host, store) if host else {}
+        if sess is None: raise ValueError(f'session {host!r} not found in {ssh_store_path(store)}.')
         if not (target := url or sess.get('url')): raise ValueError('no target URL provided or saved.')
         ws_url = gateway_ws_url(target, token=token or sess.get('token'))
         hdrs = {**(sess.get('headers') or {}), **(headers or {})}
@@ -334,7 +334,7 @@ def proxy_ssh(
         return 2
     try:
         ws_url, uds = split_uds_url(ws_url)
-        kw = dict(additional_headers=hdrs, compression=None, max_size=None, ping_interval=20)
+        kw = dict(additional_headers=hdrs, compression=None, max_size=None)
         with (ws_unix_connect(uds, ws_url, **kw) if uds else ws_connect(ws_url, **kw)) as ws:
             return bridge_ws(ws, stdin_fd=stdin_fd, stdout=stdout)
     except InvalidStatus as e: msg = _explain_handshake_error(e.response.status_code, e.response.body or b'')
@@ -377,6 +377,6 @@ def main(
             if not bearer: token_file = token_file or SOLVEIT_SESSION_FILE
     else: default_host = 'rustygate'
     opts = dict(url=url, identity=identity, headers=headers, bearer=bearer, token_file=token_file, store=store)
-    if proxy or (url and not solveit): opts['token'] = token
-    if proxy: raise SystemExit(proxy_ssh(host, **opts))
+    if proxy: raise SystemExit(proxy_ssh(host, token=token, **opts))
+    if url and not solveit: opts['token'] = token
     print(setup_ssh(host or default_host, user=user, ssh_config=ssh_config, replace=replace, **opts))
