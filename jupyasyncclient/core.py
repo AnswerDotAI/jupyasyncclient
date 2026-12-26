@@ -78,6 +78,8 @@ class KernelApi:
 class Gateway:
     "A background gateway process and its base URL."
     def __init__(self, proc, url): self.proc,self.url = proc,url
+    def __enter__(self): return self
+    def __exit__(self, *args): self.stop()
 
     def stop(
         self,
@@ -285,9 +287,12 @@ def channels_running(self: JupyAsyncKernelClient): return bool(self._ws and self
 
 # %% #f3407997
 @patch
+def kernel_info(self: JupyAsyncKernelClient, timeout=None): return self.shell('kernel_info_request', timeout)
+
+@patch
 async def wait_for_ready(self: JupyAsyncKernelClient, timeout=None):
     await self._ensure_started()
-    await self.kernel_info_request(timeout=timeout)
+    await self.kernel_info(timeout)
     return self
 
 # %% #7daa3f7a
@@ -307,28 +312,25 @@ def execute(self: JupyAsyncKernelClient, code='', silent=False, store_history=Tr
 # %% #d75ce9da
 @patch
 def create_subshell(self: JupyAsyncKernelClient, subshell_id=None, timeout=None):
-    return self.create_subshell_request(subshell_id=subshell_id, channel="control", timeout=timeout)
+    return self.control('create_subshell_request', timeout, subshell_id=subshell_id)
 
 @patch
-def list_subshell(self: JupyAsyncKernelClient, timeout=None): return self.list_subshell_request(channel="control", timeout=timeout)
+def list_subshell(self: JupyAsyncKernelClient, timeout=None): return self.control('list_subshell_request', timeout)
 
 @patch
 def delete_subshell(self: JupyAsyncKernelClient, subshell_id: str, timeout=None):
-    return self.delete_subshell_request(subshell_id=subshell_id, channel="control", timeout=timeout)
+    return self.control('delete_subshell_request', timeout, subshell_id=subshell_id)
 
 # %% #76577cec
 @patch
 def release(self: JupyAsyncKernelClient, msg_id: str, status: str = "ok", timeout=None):
     "Complete a held execute (kernmini's `hold` metadata); `status='error'` makes the hold's reply an error, engaging the kernel's stop-on-error tail abort"
-    return self.release_request(msg_id=msg_id, status=status, channel="control", timeout=timeout)
+    return self.control('release_request', timeout, msg_id=msg_id, status=status)
 
 # %% #52045159
 @patch
 def comm_info(self: JupyAsyncKernelClient, target_name=None, timeout=None):
-    return self.comm_info_request(target_name=target_name, timeout=timeout)
-
-@patch
-def kernel_info(self: JupyAsyncKernelClient, timeout=None): return self.kernel_info_request(timeout=timeout)
+    return self.shell('comm_info_request', timeout, target_name=target_name)
 
 # %% #97540d7e
 @patch
@@ -378,7 +380,7 @@ async def _reconnect(self: JupyAsyncKernelClient):
 # %% #893a89e0
 @patch
 def shutdown(self: JupyAsyncKernelClient, restart=False, timeout=None):
-    return self.shutdown_request(restart=restart, channel="control", timeout=timeout)
+    return self.control('shutdown_request', timeout, restart=restart)
 
 # %% #1239b481
 @patch(cls_method=True)
