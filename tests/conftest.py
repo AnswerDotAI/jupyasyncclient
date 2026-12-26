@@ -39,6 +39,4 @@ def jp_server(tmp_path_factory):
 def base_url(request, tmp_path):
     if request.param=='jupyter_server': yield request.getfixturevalue('jp_server')
     else:
-        g = start_gateway(('jupygate', '--root', tmp_path))
-        try: yield g.url
-        finally: g.stop()
+        with start_gateway(('jupygate', '--root', tmp_path)) as g: yield g.url
