@@ -17,7 +17,7 @@ dependencies = [
   "fastspec>=0.2.15",
   "comm",
 ]
-version = "0.2.40"
+version = "0.2.41"
 
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/jupyasyncclient"
