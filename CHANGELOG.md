@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.40
+
+### Bug Fixes
+
+- Find SSH public keys for dotted identity names and support scoped gateways ([#55](https://github.com/AnswerDotAI/jupyasyncclient/pull/55)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.39
 
 ### Bug Fixes
