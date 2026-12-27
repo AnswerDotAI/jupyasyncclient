@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.41
+
+### Bug Fixes
+
+- Keep saved SSH connections intact during config-only setup ([#56](https://github.com/AnswerDotAI/jupyasyncclient/pull/56)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.40
 
 ### Bug Fixes
