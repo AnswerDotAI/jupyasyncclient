@@ -8,7 +8,7 @@ Docs: https://AnswerDotAI.github.io/jupyasyncclient/core.md"""
 __all__ = ['log', 'jg_spec', 'build_spec', 'KernelApi', 'Gateway', 'start_gateway', 'JupyAsyncKernelClient', 'DeadKernelError']
 
 # %% #a0271b3e
-import asyncio, functools, json, logging, os, signal, tempfile, subprocess, time, uuid, httpx2, websockets
+import asyncio, functools, logging, os, signal, tempfile, subprocess, time, uuid, httpx2, websockets
 from fasttransport.core import AsyncTransport
 from fastspec.oapi import OpenAPIClient, SpecParser
 from fasttransport.errors import APIError
@@ -21,7 +21,7 @@ from fastcore.aio import maybe_await
 from fastcore.basics import patch
 from fastcore.xtras import dict2obj
 from pathlib import Path
-from fastcore.net import urlread, norm_uds_url, split_uds_url
+from fastcore.net import urljson, norm_uds_url, split_uds_url
 
 _all_ = ['DeadKernelError']
 
@@ -47,8 +47,8 @@ def jg_spec():
 
 def build_spec(nm='jupyasyncclient/jg_spec.py', url='http://localhost:8787', spec=None):
     "Write the compact spec module from an OpenAPI dict, or a gateway's `/openapi.json` when omitted."
-    if spec is None: spec = json.loads(urlread(f'{url}/openapi.json'))
-    SpecParser.from_openapi(dict2obj(spec)).save(nm)
+    if spec is None: spec = urljson(f'{url}/openapi.json')
+    SpecParser.from_openapi(spec).save(nm)
 
 class KernelApi:
     "Shared HTTP plumbing for the Jupyter kernels API: one transport, and the spec-generated ops on `api`."

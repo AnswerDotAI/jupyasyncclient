@@ -14,7 +14,7 @@ Colab, Solveit, and bare Rustygate gateways share the same binary-frame SSH wire
 
 `save_ssh_session`, `get_ssh_session`, and `remove_ssh_session` manage per-host connection settings in `$XDG_CONFIG_HOME/jupyasyncclient/ssh.json` (mode `0600`) so `ProxyCommand` lines stay short and never embed secrets directly in `~/.ssh/config`.
 
-`update_ssh_config` appends a missing `Host` block. With `replace=True`, it replaces an existing block only if the alias is listed alone. Split shared blocks such as `Host solveit other` before replacing one alias. `setup_ssh` checks the config before saving the session and returns `ssh <host>`.
+`update_ssh_config` appends a missing `Host` block. With `replace=True`, it replaces an existing block only if the alias is listed alone. Split shared blocks such as `Host solveit other` before replacing one alias. `setup_ssh` checks the config before saving the session and returns `ssh <host>`. Without a URL it updates only the SSH config and rejects connection credentials.
 
 ## WebSocket-to-stdio bridge
 
@@ -250,9 +250,11 @@ def setup_ssh(
     replace:bool=False, # Replace an existing `Host <host>` entry in `ssh_config`
     meta:dict=None, # Extra metadata to store alongside the session (e.g. `endpoint`, `expire_time`)
 )->str:
-    "Save `host` connection details (when given) and ensure `Host <host>` exists in `ssh_config`."
+    "Set up the SSH host. Pass a URL to save or replace its connection details."
+    if not url and any(x is not None for x in (headers, token, bearer, token_file, meta)):
+        raise ValueError('SSH connection details require a URL')
     update_ssh_config(host, user=user, identity=identity, ssh_config=ssh_config, store=store, replace=replace)
-    if any(x is not None for x in (url, headers, token, bearer, token_file, meta)):
+    if url:
         entry = dict(meta or {})
         entry.update(url=url, user=user, identity=identity, headers=headers, token=token, bearer=bearer,
             token_file=str(Path(token_file).expanduser()) if token_file else None, pubkey_header=pubkey_header)
@@ -368,16 +370,15 @@ def main(
     if colab:
         default_host,user = 'colab',user or COLAB_USER
         if url and token: url = colab_ws_url(url, token)
-        if proxy or url: headers = COLAB_HEADERS
-        token = None
-        if not proxy: bearer = token_file = None
+        if proxy or url: headers,token = COLAB_HEADERS,None
+        if url and not proxy: bearer = token_file = None
     elif solveit:
         default_host,user = 'solveit',user or 'solveit'
         if url:
             url = solveit_ws_url(url)
+            if not proxy: token = None
             if not bearer: token_file = token_file or SOLVEIT_SESSION_FILE
     else: default_host = 'rustygate'
-    opts = dict(url=url, identity=identity, headers=headers, bearer=bearer, token_file=token_file, store=store)
-    if proxy: raise SystemExit(proxy_ssh(host, token=token, **opts))
-    if url and not solveit: opts['token'] = token
+    opts = dict(url=url, identity=identity, headers=headers, token=token, bearer=bearer, token_file=token_file, store=store)
+    if proxy: raise SystemExit(proxy_ssh(host, **opts))
     print(setup_ssh(host or default_host, user=user, ssh_config=ssh_config, replace=replace, **opts))

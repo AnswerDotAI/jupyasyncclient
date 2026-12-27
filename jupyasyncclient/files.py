@@ -176,13 +176,11 @@ async def _lookup(self:JupyAsyncCellsClient, ids):
     return got[0] if one else got
 
 # %% #c4eec70d
-def _code_defaults(cell):
-    cell.setdefault('outputs', [])
-    cell.setdefault('execution_count', None)
-
 def _update_cell(cell, fields, output_changed):
     cell.update({k:v for k,v in fields.items() if k not in ('op','id','output_changed') and (k!='outputs' or output_changed)})
-    if cell['cell_type']=='code': _code_defaults(cell)
+    if cell['cell_type']=='code':
+        cell.setdefault('outputs', [])
+        cell.setdefault('execution_count', None)
     else:
         cell.pop('outputs', None)
         cell.pop('execution_count', None)
@@ -204,14 +202,12 @@ def apply_ops(cells, ops):
             cells[:] = [c for c in cells if c['id'] not in ids]
             _insert_cells(cells, rows, o)
         elif op in ('add','update'):
-            c = dict(o['cell']) if op=='add' else {k:v for k,v in o.items() if k not in ('op','output_changed')}
-            if c['id'] in by_id: _update_cell(by_id[c['id']], c, o.get('output_changed'))
-            else:
-                c.setdefault('cell_type', 'code')
-                c.setdefault('metadata', {})
-                if c['cell_type']=='code': _code_defaults(c)
-                _insert_cells(cells, [c], o)
-                by_id[c['id']] = c
+            fields = o.get('cell', o)
+            id_ = fields['id']
+            if new := id_ not in by_id:
+                by_id[id_] = dict(id=id_, cell_type='code', metadata={})
+                _insert_cells(cells, [by_id[id_]], o)
+            _update_cell(by_id[id_], fields, new or o.get('output_changed'))
         elif op=='delete':
             if o['id'] in by_id: cells.remove(by_id.pop(o['id']))
         elif op=='meta': pass
