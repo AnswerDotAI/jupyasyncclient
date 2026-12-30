@@ -2,7 +2,7 @@
 
 <!-- do not remove -->
 
-## 0.2.41
+## 0.2.42
 
 ### Bug Fixes
 
