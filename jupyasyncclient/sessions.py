@@ -90,4 +90,4 @@ async def kernel(self:JupyAsyncSessionsClient, session, timeout=60, **kwargs):
     s = await self.get(session) if isinstance(session, str) else session
     return await JupyAsyncKernelClient.connect(
         self.base_url, kernel=s['kernel']['id'], token=self.token,
-        headers=self._headers, verify=self.verify, timeout=timeout, **kwargs)
+        headers=self.transport.base_headers, verify=self.verify, timeout=timeout, **kwargs)
