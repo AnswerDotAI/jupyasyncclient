@@ -10,7 +10,8 @@ __all__ = ['log', 'jg_spec', 'build_spec', 'KernelApi', 'Gateway', 'start_gatewa
 # %% #a0271b3e
 import asyncio, functools, logging, os, signal, tempfile, subprocess, time, uuid, httpx2, websockets
 from fasttransport.core import AsyncTransport
-from fastspec.oapi import OpenAPIClient, SpecParser
+from fastspec.oapi import OpenAPIClient
+from fastspec.spec import SpecParser
 from fasttransport.errors import APIError
 from contextlib import suppress
 from urllib.parse import urlencode, urlsplit, urlunsplit
