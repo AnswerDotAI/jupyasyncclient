@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.44
+
+### Bug Fixes
+
+- Import `SpecParser` from `fastspec.spec` and clarify `SessionClient.kernel` usage ([#58](https://github.com/AnswerDotAI/jupyasyncclient/pull/58)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.43
 
 ### Bug Fixes
