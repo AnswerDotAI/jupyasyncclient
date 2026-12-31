@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.43
+
+### Bug Fixes
+
+- Reject submissions while a kernel websocket reconnects ([#57](https://github.com/AnswerDotAI/jupyasyncclient/pull/57)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.42
 
 ### Bug Fixes
