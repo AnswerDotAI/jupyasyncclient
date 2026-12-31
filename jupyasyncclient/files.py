@@ -51,9 +51,11 @@ async def patch(self, path, /, **kwargs):
     return await self.api.contents.patch_path(path=path, body_=kwargs)
 
 @patch
-async def delete(self:JupyAsyncFilesClient, path):
-    "Delete a file or an empty directory."
-    return await self.api.contents.delete_path(path=path)
+async def delete(self:JupyAsyncFilesClient, path, missing_ok=False):
+    "Delete a file or an empty directory. With `missing_ok=True`, ignore HTTP 404."
+    try: return await self.api.contents.delete_path(path=path)
+    except APIError as e:
+        if not missing_ok or e.status_code!=404: raise
 
 # %% #a85d5ed9
 @patch

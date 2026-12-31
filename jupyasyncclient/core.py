@@ -54,9 +54,9 @@ class KernelApi:
     "Shared HTTP plumbing for the Jupyter kernels API: one transport, and the spec-generated ops on `api`."
     def __init__(self, base_url, token=None, headers=None, timeout=30, http_client=None, verify=True, spec=None):
         self.base_url,self.token,self._timeout,self.verify = norm_uds_url(base_url).rstrip('/'),token or '',timeout,verify
-        self._headers = {**(headers or {})}
-        if self.token and 'Authorization' not in self._headers: self._headers['Authorization'] = f'token {self.token}'
-        self.transport = AsyncTransport(timeout=timeout, client=http_client, base_headers=self._headers, verify=verify)
+        headers = dict(headers or {})
+        if self.token: headers.setdefault('Authorization', f'token {self.token}')
+        self.transport = AsyncTransport(timeout=timeout, client=http_client, base_headers=headers, verify=verify)
         self.spec = spec or self._default_spec()
         self.api = OpenAPIClient(self.spec, transport=self.transport, base_url=self.base_url)
 
@@ -64,13 +64,12 @@ class KernelApi:
 
     def set_headers(self, headers):
         "Merge `headers` into future HTTP requests and websocket handshakes."
-        self._headers.update(headers)
-        self.transport.base_headers = self._headers
+        self.transport.base_headers.update(headers)
 
     def _open_ws(self, path, session_id=None, **kwargs):
         url = _ws_url(self.base_url, path, session_id=session_id, token=self.token or None)
         ssl = httpx2.create_ssl_context(self.verify) if url.startswith('wss') else None
-        kwargs.update(ssl=ssl, additional_headers=self._headers, open_timeout=self._timeout)
+        kwargs.update(ssl=ssl, additional_headers=self.transport.base_headers, open_timeout=self._timeout)
         url, uds = split_uds_url(url)
         return websockets.unix_connect(uds, url, **kwargs) if uds else websockets.connect(url, **kwargs)
 
@@ -128,6 +127,35 @@ def start_gateway(
             raise
 
 # %% #7efec2a1
+async def _cancel(task):
+    if task and task is not asyncio.current_task():
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception): await task
+
+class _Connection:
+    def __init__(self): self.ws,self.queue = None,asyncio.Queue()
+
+    def start(self, ws, client):
+        self.ws = ws
+        self.sender = asyncio.create_task(self._send_loop())
+        self.reader = asyncio.create_task(client._recv_loop(self))
+
+    async def _send_loop(self):
+        while (frame := await self.queue.get()) is not None:
+            try: await self.ws.send(frame)
+            except Exception as e:
+                log.warning("websocket send failed: %s", e)
+                await self.ws.close()
+                return
+
+    async def close(self):
+        if self.ws is None: return
+        self.queue.put_nowait(None)
+        with suppress(asyncio.CancelledError, Exception):
+            async with asyncio.timeout(2): await self.sender
+        await _cancel(self.reader)
+        await self.ws.close()
+
 class JupyAsyncKernelClient(RouterOps, EvalOps, KernelApi):
     "AsyncKernelClient-ish API over the kernels HTTP API plus its websocket channels."
     allow_stdin = True
@@ -138,10 +166,9 @@ class JupyAsyncKernelClient(RouterOps, EvalOps, KernelApi):
         self.owned = False    # True only when `start_kernel` created the kernel; honored by `__aexit__`
         self.session_id = session_id or uuid.uuid4().hex
         self.session = Session(session=self.session_id, username=username or os.environ.get("USER") or "")
-        self._ws,self._start_task,self._send_task,self._recv_task,self._close_task = [None]*5
-        self.reconnect,self.reconnect_ceiling,self._closing = reconnect,reconnect_ceiling,False
+        self._conn,self._start_task,self._close_task = _Connection(),None,None
+        self.reconnect,self.reconnect_ceiling = reconnect,reconnect_ceiling
         self.max_size,self.default_timeout = max_size,default_timeout
-        self._send_q = asyncio.Queue()
         self._init_router()
         self.on_reconnect,self.refresh_headers = None,refresh_headers
 
@@ -149,18 +176,10 @@ class JupyAsyncKernelClient(RouterOps, EvalOps, KernelApi):
 @patch
 async def aclose(self: JupyAsyncKernelClient):
     "Allow up to two seconds for queued sends, then close this client without deleting the kernel."
-    self._closing = True
-    if self._send_task and not self._send_task.done():   # the None sentinel ends `_send_loop` once the queue has drained
-        self._send_q.put_nowait(None)
-        with suppress(asyncio.CancelledError, Exception):
-            async with asyncio.timeout(2): await self._send_task
+    conn,self._conn = self._conn,None
+    await _cancel(self._start_task)
     self.fail_waiters(RuntimeError('client closed'))
-    tasks = [t for t in (self._start_task, self._send_task, self._recv_task) if t and t is not asyncio.current_task()]
-    for t in tasks: t.cancel()
-    if self._ws and self._ws.close_code is None: await self._ws.close()
-    for t in tasks:
-        with suppress(asyncio.CancelledError, Exception): await t
-    self._ws = None
+    if conn: await conn.close()
 
 @patch
 def stop_channels(self: JupyAsyncKernelClient):
@@ -212,57 +231,38 @@ async def kernel_for(self: KernelApi, path):
 
 # %% #0e8ce8d5
 @patch
-async def _ensure_started(self: JupyAsyncKernelClient):
-    if not self._start_task: self.start_channels()
-    if self._start_task: await self._start_task
-
-@patch
 def send(self: JupyAsyncKernelClient, msg, channel: str):
-    "Queue `msg`, stamped with `channel`, as a websocket frame for `_send_loop`; returns the msg_id."
-    msg = dict(msg, channel=channel)
-    self._send_q.put_nowait(to_frame(msg))
+    "Queue a frame for this connection and return its msg_id. Raise ConnectionError during a gap."
+    conn = self._conn
+    if conn is None or (conn.ws and not self.channels_running): raise ConnectionError('websocket disconnected')
+    conn.queue.put_nowait(to_frame(dict(msg, channel=channel)))
     return msg["header"]["msg_id"]
 
 # %% #7bf0ff55
 @patch
-async def _send_loop(self: JupyAsyncKernelClient):
-    assert self._ws is not None
-    while True:
-        payload = await self._send_q.get()
-        if payload is None: return
-        try: await self._ws.send(payload)
-        except Exception as e:
-            log.warning("websocket send failed: %s", e)
-            await self._ws.close()
-            return
-
-@patch
-async def _recv_loop(self: JupyAsyncKernelClient):
-    assert self._ws is not None
+async def _recv_loop(self: JupyAsyncKernelClient, conn):
     try:
         with suppress(websockets.ConnectionClosed):
-            async for data in self._ws:
+            async for data in conn.ws:
                 msg = from_frame(data)
                 try: await maybe_await(self.route(msg))
                 except Exception: log.exception('inbound message handler failed')
     finally:
-        if not self._closing:
+        if self._conn is conn:
+            self._conn = None
             self.fail_waiters(ConnectionError('websocket connection lost'))
-            if self._send_task and not self._send_task.done(): self._send_task.cancel()
-            self._send_q = asyncio.Queue()
-            await self._ws.close()
+            conn.sender.cancel()
             if self.reconnect: self._start_task = asyncio.create_task(self._reconnect())
+            await conn.ws.close()
 
 # %% #3cd67196
 @patch
 async def _start_ws(self: JupyAsyncKernelClient):
-    if self._ws and self._ws.close_code is None: return
-    for t in (self._send_task, self._recv_task):
-        if t and not t.done(): t.cancel()  # a stale send loop must not steal payloads from the new one
+    if self._conn and self._conn.ws: return
     path = f"/api/kernels/{self.kernel_id}/channels" if self.kernel_id else '/api/kernels'
-    self._ws = await self._open_ws(path, self.session_id, ping_interval=30, max_size=self.max_size)
-    self._send_task = asyncio.create_task(self._send_loop())
-    self._recv_task = asyncio.create_task(self._recv_loop())
+    ws = await self._open_ws(path, self.session_id, ping_interval=30, max_size=self.max_size)
+    if self._conn is None: self._conn = _Connection()
+    self._conn.start(ws, self)
 
 # %% #6606950e
 def _gen_request(self, name):
@@ -283,7 +283,7 @@ def start_channels(self: JupyAsyncKernelClient, shell=True, iopub=True, stdin=Tr
 
 # %% #08793aa7
 @patch(as_prop=True)
-def channels_running(self: JupyAsyncKernelClient): return bool(self._ws and self._ws.close_code is None)
+def channels_running(self: JupyAsyncKernelClient): return bool(self._conn and self._conn.ws and self._conn.ws.state is websockets.State.OPEN)
 
 # %% #f3407997
 @patch
@@ -291,7 +291,8 @@ def kernel_info(self: JupyAsyncKernelClient, timeout=None): return self.shell('k
 
 @patch
 async def wait_for_ready(self: JupyAsyncKernelClient, timeout=None):
-    await self._ensure_started()
+    if not self._start_task: self.start_channels()
+    await self._start_task
     await self.kernel_info(timeout)
     return self
 
@@ -308,18 +309,6 @@ def execute(self: JupyAsyncKernelClient, code='', silent=False, store_history=Tr
     content.update(silent=silent, store_history=store_history, user_expressions=user_expressions, allow_stdin=allow_stdin, stop_on_error=stop_on_error)
     msg = self._request_msg('execute_request', content, metadata, buffers, msg_id or None, subshell_id or None)
     return self.send(msg, 'shell')
-
-# %% #d75ce9da
-@patch
-def create_subshell(self: JupyAsyncKernelClient, subshell_id=None, timeout=None):
-    return self.control('create_subshell_request', timeout, subshell_id=subshell_id)
-
-@patch
-def list_subshell(self: JupyAsyncKernelClient, timeout=None): return self.control('list_subshell_request', timeout)
-
-@patch
-def delete_subshell(self: JupyAsyncKernelClient, subshell_id: str, timeout=None):
-    return self.control('delete_subshell_request', timeout, subshell_id=subshell_id)
 
 # %% #76577cec
 @patch
@@ -346,36 +335,36 @@ async def _refresh_headers(self: JupyAsyncKernelClient):
         return False
 
 @patch
-async def _reconnect_error(self: JupyAsyncKernelClient, error, deadline):
+async def _check_reconnect(self: JupyAsyncKernelClient, error, deadline):
     try: await self.model()
     except APIError as e:
-        if e.status_code == 404: return DeadKernelError(f'kernel {self.kernel_id} is gone: {e.message}')
-        if e.status_code and not e.retryable: return e
+        if e.status_code == 404: raise DeadKernelError(f'kernel {self.kernel_id} is gone: {e.message}')
+        if e.status_code and not e.retryable: raise
     except Exception: pass  # the server is unreachable too: retry until the ceiling
-    if time.monotonic() > deadline: return ConnectionError(f'gave up reconnecting after {self.reconnect_ceiling}s: {error}')
+    if time.monotonic() > deadline: raise ConnectionError(f'gave up reconnecting after {self.reconnect_ceiling}s: {error}')
+
+@patch
+async def _redial(self: JupyAsyncKernelClient):
+    try: await self._start_ws()
+    except Exception:
+        if not await self._refresh_headers(): raise
+        await self._start_ws()
 
 @patch
 async def _reconnect(self: JupyAsyncKernelClient):
     "Redial with the same session id and notify on_reconnect; old operations are never resent."
-    deadline, delay, refreshed = time.monotonic() + self.reconnect_ceiling, 0.1, False
-    while not self._closing:
-        try: await self._start_ws()
+    deadline, delay = time.monotonic() + self.reconnect_ceiling, 0.1
+    while True:
+        try: await self._redial()
         except Exception as e:
-            if not refreshed and await self._refresh_headers():
-                refreshed = True
-                continue
-            refreshed = False
-            if exc := await self._reconnect_error(e, deadline):
-                self.fail_waiters(exc)
-                raise exc
+            await self._check_reconnect(e, deadline)
             await asyncio.sleep(delay)
             delay = min(delay*2, 5.0)
-        else:
-            log.info("websocket reconnected")
-            if self.on_reconnect:
-                try: await maybe_await(self.on_reconnect())
-                except Exception: log.exception('reconnect handler failed')
-            return
+        else: break
+    log.info("websocket reconnected")
+    if self.on_reconnect:
+        try: await maybe_await(self.on_reconnect())
+        except Exception: log.exception('reconnect handler failed')
 
 # %% #893a89e0
 @patch
